@@ -1095,7 +1095,15 @@ export class Bot implements WakeTarget {
   async send(to: Address, text: string, sendId: string, trace?: TelemetrySpan) {
     const started = Date.now();
     // The wakes the agent works on now: the send links to them.
-    const sent = await this.#gateway.send(sendId, to, text, this.#agent.runInputs ?? [], trace);
+    const wakes = this.#agent.runInputs ?? [];
+    if (this.#definition.settings.showReplyModel && trace && wakes.length && text.trim()) {
+      const adapter = this.#gateway.channels.find((channel) => channel.owns(to));
+      const body = text.trimEnd();
+      const footer = `Model: \`${this.#definition.model}\``;
+      const labeled = `${body}\n\n${footer}`;
+      if (adapter && !body.endsWith(footer) && !adapter.checkText?.(to, labeled)) text = labeled;
+    }
+    const sent = await this.#gateway.send(sendId, to, text, wakes, trace);
     this.#touch(sent.place);
     if (sent.place) this.#answered(sent.place, (typing) => typing.wanted <= started);
     return sent;

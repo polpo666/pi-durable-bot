@@ -101,6 +101,17 @@ describe("receive, log, wake, send", { timeout: 60_000 }, () => {
     expect(event(`dm-alice/${id}`)?.wake).toBe("dm");
   });
 
+  it("shows the model on opted-in replies and keeps CLI messages unchanged", async () => {
+    await setUp({ settings: { showReplyModel: true } });
+    gateway.say("general", "alice", `@${ME} hello`);
+    await waitFor(() => gateway.sent().length === 1, { what: "the reply" });
+    expect(gateway.sent()[0]?.text).toBe("ack: [wake] someone mentioned you\n\nModel: `fake/coworker`");
+
+    await gateway.run(["send", `${CHANNEL}:#general`, "scheduled report"]);
+    await waitFor(() => gateway.sent().length === 2, { what: "the report" });
+    expect(gateway.sent()[1]?.text).toBe("scheduled report");
+  });
+
   it("groups messages that come close together into one wake", async () => {
     await setUp({ settings: { debounceMs: 600, debounceMaxMs: 5_000 } });
     for (const text of ["first", "second", "third"]) {

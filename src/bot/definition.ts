@@ -65,6 +65,8 @@ interface BotSettings {
   memoryExtraction: boolean;
   /** The tidy: at most once a day, after 5 memory changes, it deletes expired and duplicate memories, shortens long index lines and corrects contradictions. */
   memoryTidy: boolean;
+  /** Append the configured model ID to replies made with the agent's send tool. */
+  showReplyModel: boolean;
 }
 
 const DEFAULT_SETTINGS: BotSettings = {
@@ -77,6 +79,7 @@ const DEFAULT_SETTINGS: BotSettings = {
   autoMemory: true,
   memoryExtraction: false,
   memoryTidy: true,
+  showReplyModel: false,
 };
 
 export const DEFAULT_MODEL = "openai/gpt-6.2-sol";
@@ -172,6 +175,7 @@ const Definition = Schema.Struct({
     autoMemory: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_SETTINGS.autoMemory))),
     memoryExtraction: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_SETTINGS.memoryExtraction))),
     memoryTidy: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_SETTINGS.memoryTidy))),
+    showReplyModel: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_SETTINGS.showReplyModel))),
   }).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
 });
 
