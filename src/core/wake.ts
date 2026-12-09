@@ -72,7 +72,7 @@ export interface PlaceWake {
   readonly reason: PlaceWakeReason;
   readonly place: PlaceInfo;
   readonly events: readonly WakeEvent[];
-  /** The judge's answers, for "relevant", or why it failed. */
+  /** The judge's answers, even if the wake became a steer, or why it failed to decide a relevant wake. */
   readonly judged?: JudgeAnswer | { readonly error: string };
 }
 

@@ -841,16 +841,32 @@ export class Bot implements WakeTarget {
   }
 
   async deliver(wake: PlaceWake, caller?: TelemetrySpan): Promise<Delivered> {
-    const me = this.#gateway.channels.find((channel) => channel.owns(wake.place.address))?.me;
-    const children = await this.#agent.childrenNow(this.#workingChildren(wake.place.address));
-    const text = renderPlaceWake(wake, await this.#agent.contextStatus(), me, children);
+    const channel = this.#gateway.channels.find((adapter) => adapter.owns(wake.place.address));
     const event = waitedOn(wake);
     const about = event ?? wake.events.at(-1);
     const at = about?.thread ?? about?.message;
+    const approved = wake.judged && "respond" in wake.judged;
+    const accepted = approved ? wake.events.at(-1) : event;
+    const message = accepted?.kind === "message" ? accepted.message : undefined;
+    const decisionFeedback =
+      approved && message
+        ? channel?.acknowledge?.(message, "decision").catch((error: unknown) => {
+            this.#print("could not acknowledge the judge's decision", { message, error: String(error) });
+          })
+        : undefined;
+    const children = await this.#agent.childrenNow(this.#workingChildren(wake.place.address));
+    const text = renderPlaceWake(wake, await this.#agent.contextStatus(), channel?.me, children);
     // A wake handed over again (after a failed try, or at a start) steers when the agent works on its place by now, as
     // the waker would decide now: a later wake of the place that steers must not reach the agent before it.
     const steer = wake.reason === "steer" || this.isWorkingOn(wake.place.address);
     const delivered = await this.#submit(wake.id, wake.reason, wake.place.address, text, steer, caller, at);
+    if (message && channel?.acknowledge) {
+      void Promise.resolve(decisionFeedback)
+        .then(() => channel.acknowledge?.(message, "accepted"))
+        .catch((error: unknown) => {
+          this.#print("could not acknowledge the accepted message", { message, error: String(error) });
+        });
+    }
     if (event) {
       // People wait on the bot for this wake: while its model cannot answer, Pots tells them so.
       await this.#sql

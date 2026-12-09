@@ -138,12 +138,26 @@ function uploadTime(timeout: number): NonNullable<WebClientOptions["requestInter
 
 const SECRET_KEYS = ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"] as const;
 
+interface AcknowledgementReactions {
+  readonly decision: string | undefined;
+  readonly accepted: string | undefined;
+}
+
 function secretsFile(config: ChannelConfig): string {
   if (typeof config.secrets !== "string") throw new Error(`channel ${config.id}: "secrets" must name the env file with SLACK_APP_TOKEN and SLACK_BOT_TOKEN`);
   return expandHome(config.secrets);
 }
 
+function configuredReaction(config: ChannelConfig, key: "ackReaction" | "decisionReaction"): string | undefined {
+  const emoji = config[key];
+  if (emoji === undefined) return;
+  if (typeof emoji !== "string") throw new Error(`channel ${config.id}: "${key}" must be an emoji name`);
+  return reactionName(emoji);
+}
+
 export function validateChannel(config: ChannelConfig): void {
+  configuredReaction(config, "decisionReaction");
+  configuredReaction(config, "ackReaction");
   readSecrets(secretsFile(config), SECRET_KEYS);
 }
 
@@ -152,7 +166,10 @@ export function validateChannel(config: ChannelConfig): void {
  * requests, with shorter times.
  */
 export function createChannel(config: ChannelConfig, env: ChannelEnv, apiUrl?: string, requests: SlackRequests = REQUESTS): ChannelAdapter {
-  return new SlackChannel(config.id, secretsFile(config), env, apiUrl, requests);
+  return new SlackChannel(config.id, secretsFile(config), env, apiUrl, requests, {
+    decision: configuredReaction(config, "decisionReaction"),
+    accepted: configuredReaction(config, "ackReaction"),
+  });
 }
 
 class SlackChannel implements ChannelAdapter {
@@ -162,8 +179,10 @@ class SlackChannel implements ChannelAdapter {
   readonly #apiUrl: string | undefined;
   readonly #requests: SlackRequests;
   #sdk?: GatewaySlackAdapter;
-  /** For typing only: the same transport as the SDK's client, but tried once, and "too many requests" fails at once. */
-  #typingClient?: WebClient;
+  /** For feedback: a separate request queue with no retries. */
+  #feedbackClient?: WebClient;
+  readonly acknowledge?: ChannelAdapter["acknowledge"];
+  readonly #ackReactions: AcknowledgementReactions;
   #sink?: ChannelSink;
   #botToken?: string;
   #botUserId?: string;
@@ -178,7 +197,7 @@ class SlackChannel implements ChannelAdapter {
   /** Stopped when the channel stops: its backfill then writes nothing more. */
   #stopping = new AbortController();
 
-  constructor(id: string, secrets: string, env: ChannelEnv, apiUrl: string | undefined, requests: SlackRequests) {
+  constructor(id: string, secrets: string, env: ChannelEnv, apiUrl: string | undefined, requests: SlackRequests, reactions: AcknowledgementReactions) {
     this.id = id;
     this.#secrets = secrets;
     this.#env = env;
@@ -186,6 +205,13 @@ class SlackChannel implements ChannelAdapter {
     this.#requests = requests;
     this.#stateFile = join(env.botDir, "channels", `${id}.json`);
     this.#state = readState(this.#stateFile);
+    this.#ackReactions = reactions;
+    if (reactions.decision || reactions.accepted) {
+      this.acknowledge = async (message, stage) => {
+        const reaction = reactions[stage];
+        if (reaction) await explained(this.#acknowledge(message, reaction));
+      };
+    }
   }
 
   get me(): PersonInfo | undefined {
@@ -246,7 +272,7 @@ class SlackChannel implements ChannelAdapter {
     await chat.initialize();
     this.#sdk = sdk;
     this.#sink = sink;
-    this.#typingClient = new WebClient(tokens.SLACK_BOT_TOKEN!, {
+    this.#feedbackClient = new WebClient(tokens.SLACK_BOT_TOKEN!, {
       timeout: this.#requests.timeout,
       retryConfig: { retries: 0 },
       rejectRateLimitedCalls: true,
@@ -260,7 +286,7 @@ class SlackChannel implements ChannelAdapter {
 
   async stop(): Promise<void> {
     this.#stopping.abort();
-    this.#typingClient = undefined;
+    this.#feedbackClient = undefined;
     this.#sink = undefined;
     await this.#sdk?.disconnect().catch(() => {});
   }
@@ -972,7 +998,11 @@ class SlackChannel implements ChannelAdapter {
    * place alone has no thread, so nothing shows there. Its requests go through a client of their own: they are tried
    * once, and "too many requests" fails at once, so they never hold up a send in the SDK client's queue.
    */
-  readonly working: WorkingSign = {
+  get working(): WorkingSign | undefined {
+    return this.#ackReactions.accepted ? undefined : this.#typing;
+  }
+
+  readonly #typing: WorkingSign = {
     every: 90_000,
     show: (at, signal) => this.#status(at, "is working…", signal),
     stop: (at) => this.#status(at, ""),
@@ -984,7 +1014,7 @@ class SlackChannel implements ChannelAdapter {
   async #status(at: Address, status: string, signal?: AbortSignal): Promise<void> {
     const parsed = this.#parse(at);
     if (!("channel" in parsed) || !parsed.ts) return;
-    const client = this.#typingClient;
+    const client = this.#feedbackClient;
     if (!client) throw new Error(`channel ${this.id} is not started`);
     let thread = this.#statusIn.get(at);
     if (!thread) {
@@ -1035,13 +1065,19 @@ class SlackChannel implements ChannelAdapter {
     return explained(this.#react(message, emoji, remove));
   }
 
-  async #react(message: Address, emoji: string, remove: boolean): Promise<void> {
+  async #acknowledge(message: Address, emoji: string): Promise<void> {
+    const client = this.#feedbackClient;
+    if (!client) throw new Error(`channel ${this.id} is not started`);
+    await this.#react(message, emoji, false, client);
+  }
+
+  async #react(message: Address, emoji: string, remove: boolean, client = this.#client): Promise<void> {
     const parsed = this.#parse(message);
     if (!("channel" in parsed) || !parsed.ts) throw new Error(`not a message address: ${message}`);
     const name = reactionName(emoji);
     try {
-      if (remove) await this.#client.reactions.remove({ channel: parsed.channel, timestamp: parsed.ts, name });
-      else await this.#client.reactions.add({ channel: parsed.channel, timestamp: parsed.ts, name });
+      if (remove) await client.reactions.remove({ channel: parsed.channel, timestamp: parsed.ts, name });
+      else await client.reactions.add({ channel: parsed.channel, timestamp: parsed.ts, name });
     } catch (error) {
       // Already there, or already gone: the reaction is as asked.
       if (!/already_reacted|no_reaction/.test(String(error))) throw error;

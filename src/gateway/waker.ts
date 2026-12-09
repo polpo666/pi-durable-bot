@@ -166,7 +166,7 @@ export class Waker extends Context.Service<
               if (reason !== "steer" && bot.isWorkingOn(place.address)) {
                 reason = "steer";
                 decision = "steer";
-                judged = undefined;
+                if (judged && "error" in judged) judged = undefined;
               }
               const wakeEvents = yield* withContent(events, files);
               const wake: PlaceWake = { id: id(reason), reason, place, events: wakeEvents, ...(judged ? { judged } : {}) };

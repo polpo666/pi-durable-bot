@@ -77,13 +77,13 @@ afterEach(async () => {
 
 /** A fake Slack with the workspace Lab: #general, a DM with Alice and a group DM; and a channel for it, not started. */
 /** requests: the channel's retries and request timeout, by default its own. */
-async function setUp(requests?: SlackRequests) {
+async function setUp(requests?: SlackRequests, reactions: { ackReaction?: string; decisionReaction?: string } = {}) {
   const fake = await FakeSlack.start();
   for (const conversation of [GENERAL, DM, GROUP]) fake.conversations.set(conversation.id, conversation);
   for (const user of [ALICE, BOB, POTS]) fake.users.set(user.id, user);
   const dir = mkdtempSync(join(tmpdir(), "pots-slack-"));
   writeFileSync(join(dir, "slack.env"), `SLACK_APP_TOKEN=${APP_TOKEN}\nSLACK_BOT_TOKEN=${BOT_TOKEN}\n`);
-  const channel: ChannelAdapter = createChannel({ id: "slack", type: "slack", secrets: join(dir, "slack.env") }, { botDir: dir, botName: "Pots", log: () => {} }, fake.api, requests);
+  const channel: ChannelAdapter = createChannel({ id: "slack", type: "slack", secrets: join(dir, "slack.env"), ...reactions }, { botDir: dir, botName: "Pots", log: () => {} }, fake.api, requests);
   cleanup.push(async () => {
     await channel.stop();
     await fake.close();
@@ -1230,6 +1230,36 @@ describe("sending", () => {
 });
 
 describe("Slack typing", () => {
+  it("can acknowledge a decision and acceptance with distinct reactions on the message itself", async () => {
+    const { fake, channel } = await setUp(undefined, { decisionReaction: "robot", ackReaction: "eyes" });
+    await channel.start(memorySink().sink);
+    const reply = "1793080261.000100";
+    fake.post(GENERAL.id, { user: ALICE.id, text: "release plan?", ts: TS });
+    fake.post(GENERAL.id, { user: BOB.id, text: "in the thread", ts: reply, thread_ts: TS });
+
+    expect(channel.working).toBeUndefined();
+    const address = `slack:#${GENERAL.id}/${reply}`;
+    await channel.acknowledge!(address, "decision");
+    await channel.acknowledge!(address, "accepted");
+    await channel.acknowledge!(address, "accepted");
+
+    expect(fake.called("reactions.add").map((call) => call.params)).toEqual(
+      ["robot", "eyes", "eyes"].map((name) => ({ channel: GENERAL.id, timestamp: reply, name })),
+    );
+    expect(fake.called("assistant.threads.setStatus")).toHaveLength(0);
+    expect(fake.called("conversations.replies")).toHaveLength(0);
+  });
+
+  it("keeps accepting-only reaction configurations working", async () => {
+    const { fake, channel } = await setUp(undefined, { ackReaction: "eyes" });
+    await channel.start(memorySink().sink);
+    fake.post(GENERAL.id, { user: ALICE.id, text: "release plan?", ts: TS });
+    const address = `slack:#${GENERAL.id}/${TS}`;
+    await channel.acknowledge!(address, "decision");
+    await channel.acknowledge!(address, "accepted");
+    expect(fake.called("reactions.add").map((call) => call.params.name)).toEqual(["eyes"]);
+  });
+
   it("sets the status of the thread of the message that woke the bot, every 90 seconds, and clears it with an empty one", async () => {
     const { fake, channel } = await connect();
     fake.post(GENERAL.id, { user: ALICE.id, text: "release plan?", ts: TS });
