@@ -195,6 +195,8 @@ export interface ChannelAdapter {
    * gateway saves it. Without this method the gateway does not download files, and the wake gives their URL.
    */
   fetchFile?(file: FileInfo, signal: AbortSignal): Promise<Uint8Array | AsyncIterable<Uint8Array>>;
+  /** Show that the judge approved the message or that the bot accepted it for processing. */
+  acknowledge?(message: Address, stage: "decision" | "accepted"): Promise<void>;
   /** How people on this platform see that the bot works, as a chat app shows a person typing. Without it, they see nothing. */
   readonly working?: WorkingSign;
 }

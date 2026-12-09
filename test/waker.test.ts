@@ -597,6 +597,26 @@ describe("the judge", () => {
     );
   });
 
+  it.effect("keeps an approved decision when the bot starts working on the place during judging", () => {
+    let working = false;
+    const approved = { related: 0.9, respond: 0.9 };
+    const judge = {
+      judge: async () => {
+        working = true;
+        return approved;
+      },
+    };
+    return withCore({ judge }, (recorder) =>
+      Effect.gen(function* () {
+        (yield* Waker).setTarget({ ...recorder.target(), isWorkingOn: () => working });
+        yield* arrive("general", "the pricing page is wrong");
+        yield* advance(3_000);
+        assert.strictEqual(recorder.wakes[0]!.wake.reason, "steer");
+        assert.deepStrictEqual(recorder.wakes[0]!.wake.judged, approved);
+      }),
+    );
+  });
+
   it.effect("is not asked again when its model refused the request as it is", () => {
     const asked: number[] = [];
     let now = () => 0;
